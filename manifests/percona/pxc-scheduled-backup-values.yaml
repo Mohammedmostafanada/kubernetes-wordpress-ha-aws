@@ -1,0 +1,13 @@
+backup:
+  storages:
+    s3-us-east-2:
+      type: s3
+      s3:
+        bucket: <S3_BACKUP_BUCKET_NAME>
+        region: us-east-2
+        credentialsSecret: pxc-s3-backup-secret
+  schedule:
+  - name: daily-s3-backup
+    schedule: 33 13 * * *
+    keep: 5
+    storageName: s3-us-east-2

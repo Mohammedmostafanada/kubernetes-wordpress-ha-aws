@@ -1,23 +1,18 @@
-# OS files
+# SQL dumps
+*.sql
+
+# Secrets / env files
+*.env
+.env
+*secret.yaml
+!*secret.example.yaml
+
+# OS / editor
 .DS_Store
 Thumbs.db
-
-# Editor files
 .vscode/
 .idea/
-
-# Logs
-*.log
 
 # Temporary files
 *.tmp
 *.bak
-
-# Kubernetes secret generated files
-*-secret-generated.yaml
-
-# Environment files
-.env
-
-# Local Kubernetes secret manifests
-manifests/mysql/mysql-secret.yaml

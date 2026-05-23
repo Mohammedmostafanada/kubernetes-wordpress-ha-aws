@@ -1,388 +1,633 @@
-# 03 - MySQL StatefulSet
+# 03 — Baseline MySQL StatefulSet
 
-## Purpose
+This phase builds the first database layer of the project.
 
-This phase deploys MySQL inside Kubernetes as a StatefulSet with persistent storage.
+Before introducing Percona XtraDB Cluster, the application needed a simple working database.  
+The first version used a single MySQL Pod managed by a Kubernetes StatefulSet, backed by an Amazon EBS volume.
 
-MySQL is the database backend for WordPress, so it needs stable storage, stable identity, and safe health checks.
+This was not the final high availability database design.  
+It was the baseline database used to prove that WordPress could run correctly before moving to Percona.
 
-## Why StatefulSet for MySQL?
+---
 
-MySQL is a stateful application.
+## Goal
 
-Unlike stateless applications, a database must keep its data even if the Pod is restarted or recreated.
+The goal of this phase is to deploy a basic MySQL database inside Kubernetes using:
 
-A StatefulSet is used because it provides:
+- A Kubernetes StatefulSet.
+- A Headless Service for stable DNS.
+- A Kubernetes Secret for credentials.
+- An EBS-backed PersistentVolumeClaim.
+- Startup, readiness, and liveness probes.
+- A functional SQL test.
 
-- Stable Pod name
-- Stable network identity
-- Stable PersistentVolumeClaim
-- Ordered deployment and termination behavior
+This phase represents the first working data tier.
 
-In this project, MySQL runs as a single replica:
+---
 
-~~~text
+## Why This Phase Matters
+
+A WordPress application depends on a database.
+
+Before building high availability, migration, backups, or scaling, the project first needed a simple working database.
+
+This phase answers these questions:
+
+```text
+Can Kubernetes run a stateful MySQL workload?
+Can MySQL store data persistently on EBS?
+Can WordPress reach MySQL using an internal Kubernetes DNS name?
+Can MySQL credentials be managed using Kubernetes Secrets?
+Can we verify database health using probes?
+```
+
+Once this baseline worked, the project could safely move to the WordPress layer.
+
+---
+
+## Why StatefulSet Instead of Deployment?
+
+MySQL is a stateful workload.
+
+A Deployment is great for stateless applications, but a database needs stronger identity and storage behavior.
+
+A StatefulSet provides:
+
+- Stable Pod naming.
+- Stable network identity.
+- Stable storage association.
+- Ordered startup and termination behavior.
+
+In this project, the MySQL Pod was created as:
+
+```text
 mysql-0
-~~~
+```
 
-The single replica design provides persistence, but it does not provide full database high availability.
+The `mysql-0` Pod received its own persistent storage through a `volumeClaimTemplate`.
 
-For true MySQL high availability, a MySQL cluster/operator would be required.
+This made the database data survive Pod restarts and rescheduling.
+
+---
+
+## Architecture Context
+
+At this point in the project, the architecture looked like this:
+
+```text
+WordPress Pods
+  ↓
+mysql-headless Service
+  ↓
+mysql-0 Pod
+  ↓
+EBS-backed PVC
+```
+
+The final project later migrated away from this MySQL StatefulSet into Percona XtraDB Cluster, but this baseline was essential because it created the original WordPress database and content.
+
+---
 
 ## Resources Created
 
-The MySQL phase includes the following Kubernetes resources:
+This phase created the following Kubernetes resources:
 
-~~~text
+```text
 Namespace: wordpress
-Secret: mysql-secret
-StorageClass: mysql-ebs-gp3
-Service: mysql-headless
-StatefulSet: mysql
-Pod: mysql-0
-PVC: mysql-data-mysql-0
-~~~
 
-## MySQL Secret
+Secret:
+  mysql-secret
 
-The MySQL credentials were stored in a Kubernetes Secret named:
+Service:
+  mysql-headless
 
-~~~text
-mysql-secret
-~~~
+StatefulSet:
+  mysql
 
-The Secret contains:
+Pod:
+  mysql-0
 
-~~~text
+PVC:
+  mysql-data-mysql-0
+
+Storage:
+  Amazon EBS through mysql-ebs-gp3 StorageClass
+```
+
+---
+
+## Manifests Used
+
+### MySQL Secret Example
+
+Manifest:
+
+```text
+manifests/mysql/mysql-secret.example.yaml
+```
+
+This file stores example values only.
+
+The real Secret should not be committed to GitHub with real passwords.
+
+Expected keys:
+
+```text
 MYSQL_ROOT_PASSWORD
 MYSQL_DATABASE
 MYSQL_USER
 MYSQL_PASSWORD
-~~~
+```
 
-The Secret was created using kubectl instead of storing real passwords directly in the GitHub repository.
+These values are consumed by the MySQL container and later reused by WordPress.
 
-This avoids exposing sensitive credentials in YAML files.
+---
 
-## Why Not Store Passwords in the StatefulSet?
+### MySQL Headless Service
 
-Passwords should not be written directly inside the StatefulSet manifest.
+Manifest:
 
-Instead, the StatefulSet reads the values from the Kubernetes Secret using secretKeyRef.
+```text
+manifests/mysql/mysql-headless-service.yaml
+```
 
-Example:
+The service is defined as:
 
-~~~yaml
-valueFrom:
-  secretKeyRef:
-    name: mysql-secret
-    key: MYSQL_PASSWORD
-~~~
+```yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: mysql-headless
+  namespace: wordpress
+spec:
+  type: ClusterIP
+  clusterIP: None
+  selector:
+    app: mysql
+  ports:
+    - name: mysql
+      port: 3306
+      targetPort: 3306
+```
 
-This keeps the manifest reusable and avoids hardcoding credentials.
+The key field is:
 
-## MySQL Storage
-
-MySQL uses EBS-backed persistent storage.
-
-The StorageClass used for MySQL is:
-
-~~~text
-mysql-ebs-gp3
-~~~
-
-The MySQL StatefulSet uses volumeClaimTemplates to create a PersistentVolumeClaim automatically.
-
-The created PVC is:
-
-~~~text
-mysql-data-mysql-0
-~~~
-
-This PVC is mounted inside the MySQL container at:
-
-~~~text
-/var/lib/mysql
-~~~
-
-This is the directory where MySQL stores its database files.
-
-## PVC and PV Verification
-
-The PVC was verified using:
-
-~~~bash
-kubectl get pods,pvc -n wordpress
-kubectl get pv
-kubectl describe pvc mysql-data-mysql-0 -n wordpress
-~~~
-
-The PVC was successfully bound:
-
-~~~text
-mysql-data-mysql-0   Bound   10Gi   RWO   mysql-ebs-gp3
-~~~
-
-This confirms that Kubernetes created an EBS-backed PersistentVolume through the EBS CSI driver.
-
-## Access Mode
-
-The MySQL PVC uses:
-
-~~~text
-ReadWriteOnce
-~~~
-
-ReadWriteOnce means the volume can be mounted for read/write by one node at a time.
-
-This is suitable for a single MySQL instance because multiple database Pods should not write to the same database files at the same time.
-
-## Headless Service
-
-A Headless Service was created for MySQL:
-
-~~~text
-mysql-headless
-~~~
-
-The Service has:
-
-~~~yaml
+```yaml
 clusterIP: None
-~~~
+```
 
 This makes it a Headless Service.
 
-A Headless Service is useful with StatefulSets because it gives stable DNS identity to StatefulSet Pods.
+A Headless Service does not allocate a normal virtual ClusterIP.  
+Instead, it provides stable DNS records directly to the selected Pods.
 
-The MySQL Pod can be addressed as:
+For a StatefulSet, this is useful because each Pod has a stable identity.
 
-~~~text
-mysql-0.mysql-headless.wordpress.svc.cluster.local
-~~~
+WordPress initially used:
 
-In this project, the same Headless Service is also used as the database endpoint for WordPress because MySQL is running as a single replica.
+```text
+WORDPRESS_DB_HOST=mysql-headless
+```
 
-WordPress will connect to MySQL using:
+to connect to this database.
 
-~~~text
-mysql-headless
-~~~
+---
 
-## Service Endpoint Verification
+### MySQL StatefulSet
 
-The Headless Service was verified using:
+Manifest:
 
-~~~bash
-kubectl get svc -n wordpress
-kubectl describe svc mysql-headless -n wordpress
-~~~
+```text
+manifests/mysql/mysql-statefulset.yaml
+```
 
-After the MySQL Pod started successfully, the Service endpoint was populated:
+The StatefulSet uses:
 
-~~~text
-Endpoints: <mysql-pod-ip>:3306
-~~~
+```text
+name: mysql
+namespace: wordpress
+replicas: 1
+image: mysql:8.0
+containerPort: 3306
+serviceName: mysql-headless
+```
 
-This means the Service selector matched the MySQL Pod correctly.
+The important parts are:
 
-## Health Probes
+- `serviceName: mysql-headless`
+- `replicas: 1`
+- environment variables from `mysql-secret`
+- EBS-backed `volumeClaimTemplates`
+- health probes
 
-Health probes were added to improve reliability.
+---
 
-The MySQL container uses:
+## Storage Design
 
-- startupProbe
-- readinessProbe
-- livenessProbe
+The StatefulSet uses a `volumeClaimTemplate`:
 
-## startupProbe
+```yaml
+volumeClaimTemplates:
+  - metadata:
+      name: mysql-data
+    spec:
+      accessModes:
+        - ReadWriteOnce
+      storageClassName: mysql-ebs-gp3
+      resources:
+        requests:
+          storage: 10Gi
+```
 
-The startupProbe gives MySQL enough time to start.
+This creates a PVC automatically for the MySQL Pod.
 
-This is important because MySQL may take some time during the first startup while initializing its data directory.
+For `mysql-0`, Kubernetes creates a PVC similar to:
 
-~~~yaml
+```text
+mysql-data-mysql-0
+```
+
+The PVC uses:
+
+```text
+StorageClass: mysql-ebs-gp3
+AccessMode: ReadWriteOnce
+Size: 10Gi
+```
+
+This is a good fit for a single MySQL Pod because EBS is block storage and is mounted by one node at a time.
+
+---
+
+## MySQL Health Probes
+
+The StatefulSet includes three probes:
+
+```text
+startupProbe
+readinessProbe
+livenessProbe
+```
+
+Each one has a different role.
+
+---
+
+### Startup Probe
+
+The startup probe gives MySQL enough time to initialize.
+
+```yaml
 startupProbe:
   exec:
     command:
       - sh
       - -c
       - mysqladmin ping -h 127.0.0.1 -uroot -p"$MYSQL_ROOT_PASSWORD"
-  periodSeconds: 10
-  timeoutSeconds: 5
   failureThreshold: 30
-~~~
+  timeoutSeconds: 5
+  periodSeconds: 10
+```
 
-This allows MySQL up to 300 seconds to start:
+This prevents Kubernetes from killing the container too early while MySQL is still starting.
 
-~~~text
-30 attempts x 10 seconds = 300 seconds
-~~~
+---
 
-## readinessProbe
+### Readiness Probe
 
-The readinessProbe checks whether MySQL is ready to accept traffic.
+The readiness probe checks whether MySQL can actually run a query.
 
-~~~yaml
+```yaml
 readinessProbe:
   exec:
     command:
       - sh
       - -c
       - mysql -h 127.0.0.1 -uroot -p"$MYSQL_ROOT_PASSWORD" -e "SELECT 1"
-  initialDelaySeconds: 10
-  periodSeconds: 10
-  timeoutSeconds: 5
-  failureThreshold: 3
-~~~
+```
 
-The query:
+This is deeper than just checking whether the port is open.
 
-~~~sql
-SELECT 1;
-~~~
+If this succeeds, MySQL is ready to receive application traffic.
 
-is a lightweight SQL query that does not modify data.
+---
 
-It confirms that MySQL is not only running, but also able to accept authentication and execute SQL queries.
+### Liveness Probe
 
-## livenessProbe
+The liveness probe checks whether MySQL is still alive.
 
-The livenessProbe checks whether MySQL is still alive.
-
-~~~yaml
+```yaml
 livenessProbe:
   exec:
     command:
       - sh
       - -c
       - mysqladmin ping -h 127.0.0.1 -uroot -p"$MYSQL_ROOT_PASSWORD"
-  initialDelaySeconds: 60
-  periodSeconds: 20
-  timeoutSeconds: 5
-  failureThreshold: 3
-~~~
+```
 
-If this probe fails repeatedly, Kubernetes restarts the MySQL container.
+If this fails repeatedly, Kubernetes restarts the container.
 
-The livenessProbe is configured to be less aggressive than the readinessProbe because restarting a database should not happen too quickly during temporary delays.
+---
 
-## Resource Requests
+## Commands Used
 
-Resource requests were added without hard limits.
+### Apply the MySQL Secret
 
-~~~yaml
-resources:
-  requests:
-    cpu: 250m
-    memory: 512Mi
-~~~
+For GitHub, use the example file and replace the placeholder values locally.
 
-CPU and memory requests help Kubernetes schedule the Pod on a suitable node.
+```bash
+kubectl apply -f manifests/mysql/mysql-secret.example.yaml
+```
 
-No resource limits were added for MySQL to avoid unnecessary CPU throttling or memory-related restarts.
+Verify:
 
-After adding requests, the Pod QoS class changed from:
+```bash
+kubectl get secret mysql-secret -n wordpress
+```
 
-~~~text
-BestEffort
-~~~
+---
 
-to:
+### Apply the MySQL Headless Service
 
-~~~text
-Burstable
-~~~
+```bash
+kubectl apply -f manifests/mysql/mysql-headless-service.yaml
+```
 
-This is better for a database workload.
+Verify:
 
-## MySQL Functional Test
-
-After the StatefulSet was deployed, MySQL was tested directly from inside the Pod.
-
-Local MySQL test:
-
-~~~bash
-kubectl exec -n wordpress mysql-0 -- sh -c 'mysql -h 127.0.0.1 -u"$MYSQL_USER" -p"$MYSQL_PASSWORD" -e "SELECT 1 AS mysql_ready; USE wordpress; SELECT DATABASE();"'
-~~~
-
-Service DNS test:
-
-~~~bash
-kubectl exec -n wordpress mysql-0 -- sh -c 'mysql -h mysql-headless -u"$MYSQL_USER" -p"$MYSQL_PASSWORD" -e "SELECT 1 AS service_dns_working; USE wordpress; SELECT DATABASE();"'
-~~~
-
-The Service DNS test confirmed that the name:
-
-~~~text
-mysql-headless
-~~~
-
-resolves correctly and reaches the MySQL Pod.
-
-This is important because WordPress will use the same database host.
-
-## Verification Commands
-
-The following commands were used to verify the MySQL deployment:
-
-~~~bash
-kubectl get pods -n wordpress
-kubectl get pods,pvc -n wordpress
+```bash
 kubectl get svc -n wordpress
-kubectl describe svc mysql-headless -n wordpress
-kubectl describe pod mysql-0 -n wordpress
-kubectl get pv
-kubectl describe pvc mysql-data-mysql-0 -n wordpress
-~~~
+```
+
+Expected:
+
+```text
+mysql-headless   ClusterIP   None   3306/TCP
+```
+
+---
+
+### Apply the MySQL StatefulSet
+
+```bash
+kubectl apply -f manifests/mysql/mysql-statefulset.yaml
+```
+
+Watch the Pod:
+
+```bash
+kubectl get pods -n wordpress -w
+```
+
+Expected:
+
+```text
+mysql-0   1/1   Running
+```
+
+---
+
+### Verify the PVC
+
+```bash
+kubectl get pvc -n wordpress
+```
+
+Expected:
+
+```text
+mysql-data-mysql-0   Bound
+```
+
+---
+
+## Functional Test
+
+After MySQL was running, a functional test was performed from inside the MySQL Pod.
+
+Example:
+
+```bash
+kubectl exec -n wordpress mysql-0 -- sh -c \
+'mysql -h 127.0.0.1 -u"$MYSQL_USER" -p"$MYSQL_PASSWORD" "$MYSQL_DATABASE" -e "SELECT 1 AS mysql_ok;"'
+```
+
+Expected output:
+
+```text
+mysql_ok
+1
+```
+
+This proved that:
+
+- MySQL was running.
+- Credentials from the Secret worked.
+- The database existed.
+- The user could connect successfully.
+
+---
 
 ## Screenshots
 
-### MySQL Secret
+### MySQL Secret Created
 
-![MySQL Secret](../screenshots/04-mysql-secret-created.png)
+![MySQL Secret Created](../screenshots/04-mysql-secret-created.png)
+
+This screenshot shows that the MySQL Secret was created inside the `wordpress` namespace.
+
+---
 
 ### MySQL Headless Service
 
 ![MySQL Headless Service](../screenshots/05-mysql-headless-service.png)
 
+This screenshot shows the `mysql-headless` Service with `clusterIP: None`.
+
+---
+
 ### MySQL StatefulSet Running
 
 ![MySQL StatefulSet Running](../screenshots/06-mysql-statefulset-running.png)
+
+This screenshot validates that `mysql-0` was running successfully.
+
+---
 
 ### MySQL Health Probes
 
 ![MySQL Health Probes](../screenshots/07-mysql-health-probes.png)
 
+This screenshot documents the startup, readiness, and liveness checks used to protect the MySQL Pod.
+
+---
+
 ### MySQL Functional Test
 
 ![MySQL Functional Test](../screenshots/08-mysql-functional-test.png)
 
-## Result
+This screenshot proves that MySQL accepted a real SQL query.
 
-MySQL was successfully deployed as a StatefulSet inside Kubernetes.
+---
 
-The database is running with:
+## What This Phase Proved
 
-- Persistent EBS storage
-- Kubernetes Secret-based credentials
-- Headless Service DNS
-- Startup, readiness, and liveness probes
-- Resource requests without hard limits
-- Successful functional connection test
+This phase proved that the cluster could run a stateful database workload.
 
-## Limitations
+It confirmed:
 
-This setup uses a single MySQL replica.
+```text
+MySQL can run as a StatefulSet.
+MySQL can persist data using EBS.
+The mysql-headless Service provides internal DNS.
+Secrets can inject database credentials.
+Health probes can validate database readiness.
+WordPress can later connect to MySQL through mysql-headless.
+```
 
-It provides persistent storage and self-healing at the Pod level, but it does not provide full database high availability.
+This became the starting point for the WordPress deployment phase.
 
-If the node or volume has a serious failure, database downtime may occur.
+---
 
-For production-grade MySQL high availability, a MySQL operator or database cluster solution should be used.
+## Limitations of This Baseline Design
+
+This database layer was intentionally simple.
+
+It had important limitations:
+
+- Only one MySQL Pod.
+- No database cluster.
+- No automatic failover.
+- No replication.
+- No native S3 backup.
+- Scaling MySQL directly would not create a consistent multi-node database cluster.
+
+This is why the project later introduced Percona XtraDB Cluster.
+
+The initial MySQL StatefulSet was useful as a learning baseline, but it was not the final database architecture.
+
+---
+
+## Notes Not Covered in the Main README
+
+The main README mentions the initial MySQL StatefulSet, but this document explains the actual Kubernetes mechanics behind it.
+
+Important details:
+
+- The `mysql-headless` Service was used before the migration.
+- The final WordPress application no longer uses `mysql-headless`.
+- The final WordPress database host is the Percona HAProxy Service.
+- The old MySQL StatefulSet was used to generate the migration dump.
+- The old MySQL data became the source for the Percona import.
+
+---
+
+## Troubleshooting Notes
+
+### 1. MySQL Pod Pending
+
+Possible causes:
+
+- PVC could not bind.
+- EBS CSI Driver is not working.
+- StorageClass does not exist.
+- Node does not match volume zone.
+- Not enough node resources.
+
+Useful commands:
+
+```bash
+kubectl describe pod mysql-0 -n wordpress
+kubectl get pvc -n wordpress
+kubectl describe pvc mysql-data-mysql-0 -n wordpress
+kubectl get events -n wordpress --sort-by=.lastTimestamp
+```
+
+---
+
+### 2. MySQL Pod Running but Not Ready
+
+Possible causes:
+
+- MySQL is still initializing.
+- Wrong Secret values.
+- Probe command cannot authenticate.
+- Database container is slow to start.
+- EBS volume is slow to attach or mount.
+
+Useful commands:
+
+```bash
+kubectl logs mysql-0 -n wordpress
+kubectl describe pod mysql-0 -n wordpress
+```
+
+---
+
+### 3. Access Denied Errors
+
+If MySQL returns access denied, check the Secret values.
+
+```bash
+kubectl get secret mysql-secret -n wordpress -o yaml
+```
+
+Decode values carefully:
+
+```bash
+kubectl get secret mysql-secret -n wordpress \
+  -o jsonpath='{.data.MYSQL_USER}' | base64 --decode
+```
+
+Do not commit real decoded values to GitHub.
+
+---
+
+### 4. Headless Service Has No Endpoints
+
+Check that the Service selector matches the Pod labels.
+
+Service selector:
+
+```yaml
+selector:
+  app: mysql
+```
+
+Pod label:
+
+```yaml
+labels:
+  app: mysql
+```
+
+If these do not match, the Service will not route to the MySQL Pod.
+
+Useful command:
+
+```bash
+kubectl get endpointslices.discovery.k8s.io -n wordpress
+```
+
+---
+
+### 5. Why This Was Not Scaled Directly
+
+A normal MySQL StatefulSet with `replicas: 3` does not automatically become a consistent MySQL cluster.
+
+Scaling stateful databases requires replication, quorum, recovery behavior, and cluster-aware management.
+
+That is why the project later used Percona Operator and Percona XtraDB Cluster instead of simply increasing the MySQL StatefulSet replica count.
+
+---
 
 ## References
 
-- Kubernetes StorageClass Documentation: https://kubernetes.io/docs/concepts/storage/storage-classes/
-- Kubernetes WordPress and MySQL Persistent Volume Example: https://kubernetes.io/docs/tutorials/stateful-application/mysql-wordpress-persistent-volume/
+- [Kubernetes StatefulSets](https://kubernetes.io/docs/concepts/workloads/controllers/statefulset/)
+- [Kubernetes Services](https://kubernetes.io/docs/concepts/services-networking/service/)
+- [Headless Services](https://kubernetes.io/docs/concepts/services-networking/service/#headless-services)
+- [Kubernetes Secrets](https://kubernetes.io/docs/concepts/configuration/secret/)
+- [Kubernetes Persistent Volumes](https://kubernetes.io/docs/concepts/storage/persistent-volumes/)
+- [Kubernetes Probes](https://kubernetes.io/docs/concepts/configuration/liveness-readiness-startup-probes/)
+- [MySQL Docker Official Image](https://hub.docker.com/_/mysql)
+- [AWS EBS CSI Driver](https://github.com/kubernetes-sigs/aws-ebs-csi-driver)

@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: wordpress-efs-pvc
+  labels:
+    app: wordpress
+  namespace: wordpress
+spec:
+  accessModes:
+  - ReadWriteMany
+  storageClassName: efs-sc
+  volumeName: wordpress-efs-pv
+  resources:
+    requests:
+      storage: 5Gi

@@ -1,0 +1,19 @@
+unsafeFlags:
+  pxcSize: false
+  proxySize: true
+pxc:
+  size: 3
+  persistence:
+    enabled: true
+    storageClass: mysql-ebs-gp3
+    accessMode: ReadWriteOnce
+    size: 10Gi
+haproxy:
+  enabled: true
+  size: 1
+proxysql:
+  enabled: false
+pmm:
+  enabled: false
+logcollector:
+  enabled: false

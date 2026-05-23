@@ -1,0 +1,42 @@
+unsafeFlags:
+  pxcSize: true
+  proxySize: true
+pxc:
+  size: 1
+  persistence:
+    enabled: true
+    storageClass: mysql-ebs-gp3
+    accessMode: ReadWriteOnce
+    size: 10Gi
+  resources:
+    requests:
+      memory: 1G
+      cpu: 600m
+    limits:
+      memory: 2G
+      cpu: 1
+haproxy:
+  enabled: true
+  size: 1
+  resources:
+    requests:
+      memory: 512Mi
+      cpu: 300m
+    limits:
+      memory: 1Gi
+      cpu: 600m
+proxysql:
+  enabled: false
+pmm:
+  enabled: false
+logcollector:
+  enabled: false
+backup:
+  enabled: true
+  storages:
+    s3-us-east-2:
+      type: s3
+      s3:
+        bucket: <S3_BACKUP_BUCKET_NAME>
+        region: us-east-2
+        credentialsSecret: pxc-s3-backup-secret
